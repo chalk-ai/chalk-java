@@ -5,7 +5,6 @@ import ai.chalk.exceptions.ClientException;
 import ai.chalk.exceptions.ServerError;
 import ai.chalk.internal.Utils;
 import ai.chalk.internal.request.QueryRetry;
-import java.net.URI;
 import ai.chalk.internal.arrow.FeatherProcessor;
 import ai.chalk.internal.config.Loader;
 import ai.chalk.internal.config.models.ProjectToken;
@@ -36,6 +35,7 @@ import org.apache.arrow.vector.table.Table;
 
 import javax.annotation.Nullable;
 import java.io.IOException;
+import java.net.URI;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.*;
@@ -153,10 +153,7 @@ public class GRPCClient implements ChalkClient, AutoCloseable {
         methodConfig.put("name", Collections.singletonList(Map.of("service", "chalk.engine.v1.QueryService")));
         methodConfig.put("retryPolicy", retryPolicy);
 
-        // Online queries use the gateway-specific policy instead of stacking transport retries.
-        defaultServiceConfig.put("methodConfig", List.of(methodConfig, Map.of("name", List.of(
-                Map.of("service", QueryServiceGrpc.SERVICE_NAME, "method", "OnlineQueryBulk"),
-                Map.of("service", QueryServiceGrpc.SERVICE_NAME, "method", "OnlineQueryMulti")))));
+        defaultServiceConfig.put("methodConfig", Collections.singletonList(methodConfig));
 
         engineChannel = Grpc.newChannelBuilder(engineHost, channelCreds)
                 .maxInboundMessageSize(1024 * 1024 * 500)

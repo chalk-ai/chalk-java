@@ -2,6 +2,7 @@ package ai.chalk.internal.request;
 
 import io.grpc.Context;
 import io.grpc.Deadline;
+import io.grpc.Metadata;
 import io.grpc.Status;
 import io.grpc.StatusRuntimeException;
 import java.net.URI;
@@ -11,6 +12,8 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
 
 public final class QueryRetry {
+    private static final Metadata.Key<String> PUSHBACK =
+            Metadata.Key.of("grpc-retry-pushback-ms", Metadata.ASCII_STRING_MARSHALLER);
     private Deadline stop;
     private long delayMillis = 250;
 
@@ -53,6 +56,7 @@ public final class QueryRetry {
             } catch (StatusRuntimeException error) {
                 var status = error.getStatus();
                 if (status.getCode() != Status.Code.UNAVAILABLE || status.getDescription() == null
+                        || (error.getTrailers() != null && error.getTrailers().containsKey(PUSHBACK))
                         || !retry.pause(status.getDescription().getBytes(StandardCharsets.UTF_8), deadline)) {
                     throw error;
                 }

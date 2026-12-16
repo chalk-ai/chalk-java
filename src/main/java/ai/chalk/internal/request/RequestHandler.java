@@ -12,7 +12,6 @@ import com.fasterxml.jackson.databind.PropertyNamingStrategies;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 
 import io.grpc.Deadline;
-import java.util.concurrent.TimeUnit;
 import javax.annotation.Nullable;
 import java.io.IOException;
 import java.net.URI;
@@ -26,6 +25,7 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
 
 public class RequestHandler {
@@ -204,55 +204,43 @@ public class RequestHandler {
         HttpResponse<byte[]> response;
 
         var deadline = request.timeout().map(d -> Deadline.after(d.toNanos(), TimeUnit.NANOSECONDS)).orElse(null);
-        var retries = 1;
+        var retry = new QueryRetry();
+        boolean retryIO = true;
+        boolean refresh = !args.isDontRefresh();
         while (true) {
             try {
-                response = this.httpClient.send(request, HttpResponse.BodyHandlers.ofByteArray());
-                break;
-            } catch (IOException ioexception) {
-                if (retries == 0) {
-                    throw new ClientException("error with sending of request", ioexception);
-                }
-                retries--;
-            } catch (Exception e) {
-                throw new ClientException("error with sending of request", e);
+                response = httpClient.send(request, HttpResponse.BodyHandlers.ofByteArray());
+            } catch (IOException e) {
+                if (!retryIO) throw new ClientException("error with sending of request", e);
+                retryIO = false;
+                continue;
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new ClientException("Query interrupted", e);
             }
-        }
-
-        if (response.statusCode() == 401 && !args.isDontRefresh()) {
-            HttpResponse<byte[]> retryResponse;
-            try {
-                retryResponse = this.retryRequest(request, args.getBody(), response);
-            } catch (Exception e) {
-                throw new ClientException("error retrying request upon 401", e);
-            }
-            if (retryResponse != null) {
-                response = retryResponse;
-            }
-        }
-
-        if (response.statusCode() == 503 && "POST".equals(request.method())
-                && ("/v1/query/online".equals(args.getPath()) || "/v1/query/feather".equals(args.getPath()))
-                && request.headers().firstValue("X-Chalk-Branch-Id").isEmpty()
-                && QueryRetry.direct(request.uri(), apiServer)) {
-            var retry = new QueryRetry();
-            while (response.statusCode() == 503 && request.uri().equals(response.uri())
-                    && retry.pause(response.body(), deadline)) {
-                var replay = response.request();
-                if (deadline != null) {
-                    long remaining = deadline.timeRemaining(TimeUnit.NANOSECONDS);
-                    if (remaining <= 0) break;
-                    replay = HttpRequest.newBuilder(replay, (name, value) -> true)
-                            .timeout(Duration.ofNanos(remaining)).build();
-                }
+            retryIO = false;
+            if (response.statusCode() == 401 && refresh) {
+                refresh = false;
                 try {
-                    response = httpClient.send(replay, HttpResponse.BodyHandlers.ofByteArray());
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    throw new ClientException("Query interrupted", e);
-                } catch (IOException e) {
-                    throw new ClientException("Error retrying query", e);
+                    var refreshed = retryRequest(request, args.getBody(), response);
+                    if (refreshed != null) response = refreshed;
+                } catch (Exception e) {
+                    throw new ClientException("error retrying request upon 401", e);
                 }
+            }
+
+            if (response.statusCode() != 503 || !"POST".equals(request.method())
+                    || !("/v1/query/online".equals(args.getPath()) || "/v1/query/feather".equals(args.getPath()))
+                    || request.headers().firstValue("X-Chalk-Branch-Id").isPresent()
+                    || !request.uri().equals(response.uri()) || !QueryRetry.direct(request.uri(), apiServer)
+                    || !retry.pause(response.body(), deadline)) break;
+
+            request = response.request();
+            if (deadline != null) {
+                long remaining = deadline.timeRemaining(TimeUnit.NANOSECONDS);
+                if (remaining <= 0) break;
+                request = HttpRequest.newBuilder(request, (name, value) -> true)
+                        .timeout(Duration.ofNanos(remaining)).build();
             }
         }
 
