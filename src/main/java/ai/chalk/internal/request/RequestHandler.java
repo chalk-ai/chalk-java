@@ -11,6 +11,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.PropertyNamingStrategies;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 
+import io.grpc.Deadline;
+import java.util.concurrent.TimeUnit;
 import javax.annotation.Nullable;
 import java.io.IOException;
 import java.net.URI;
@@ -201,6 +203,7 @@ public class RequestHandler {
         var request = builder.build();
         HttpResponse<byte[]> response;
 
+        var deadline = request.timeout().map(d -> Deadline.after(d.toNanos(), TimeUnit.NANOSECONDS)).orElse(null);
         var retries = 1;
         while (true) {
             try {
@@ -225,6 +228,31 @@ public class RequestHandler {
             }
             if (retryResponse != null) {
                 response = retryResponse;
+            }
+        }
+
+        if (response.statusCode() == 503 && "POST".equals(request.method())
+                && ("/v1/query/online".equals(args.getPath()) || "/v1/query/feather".equals(args.getPath()))
+                && request.headers().firstValue("X-Chalk-Branch-Id").isEmpty()
+                && QueryRetry.direct(request.uri(), apiServer)) {
+            var retry = new QueryRetry();
+            while (response.statusCode() == 503 && request.uri().equals(response.uri())
+                    && retry.pause(response.body(), deadline)) {
+                var replay = response.request();
+                if (deadline != null) {
+                    long remaining = deadline.timeRemaining(TimeUnit.NANOSECONDS);
+                    if (remaining <= 0) break;
+                    replay = HttpRequest.newBuilder(replay, (name, value) -> true)
+                            .timeout(Duration.ofNanos(remaining)).build();
+                }
+                try {
+                    response = httpClient.send(replay, HttpResponse.BodyHandlers.ofByteArray());
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new ClientException("Query interrupted", e);
+                } catch (IOException e) {
+                    throw new ClientException("Error retrying query", e);
+                }
             }
         }
 

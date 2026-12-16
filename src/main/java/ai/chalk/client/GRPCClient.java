@@ -4,6 +4,8 @@ import ai.chalk.exceptions.ChalkException;
 import ai.chalk.exceptions.ClientException;
 import ai.chalk.exceptions.ServerError;
 import ai.chalk.internal.Utils;
+import ai.chalk.internal.request.QueryRetry;
+import java.net.URI;
 import ai.chalk.internal.arrow.FeatherProcessor;
 import ai.chalk.internal.config.Loader;
 import ai.chalk.internal.config.models.ProjectToken;
@@ -49,6 +51,7 @@ public class GRPCClient implements ChalkClient, AutoCloseable {
 
     private final String resolvedEnvironmentId;
     private final String branchId;
+    private final boolean directEngine;
     private final Optional<Duration> timeout;
 
     private final StubsProvider stubsProvider;
@@ -132,6 +135,7 @@ public class GRPCClient implements ChalkClient, AutoCloseable {
         }
         engineHost = engineHost.replaceFirst("^https?://", "");
         boolean queryThroughApiServer = engineHost.equals(grpcHost);
+        directEngine = QueryRetry.direct(URI.create("https://" + engineHost), URI.create("https://" + grpcHost));
 
         /**
          * Create static retry policy (TODO: make it configurable)
@@ -149,7 +153,10 @@ public class GRPCClient implements ChalkClient, AutoCloseable {
         methodConfig.put("name", Collections.singletonList(Map.of("service", "chalk.engine.v1.QueryService")));
         methodConfig.put("retryPolicy", retryPolicy);
 
-        defaultServiceConfig.put("methodConfig", Collections.singletonList(methodConfig));
+        // Online queries use the gateway-specific policy instead of stacking transport retries.
+        defaultServiceConfig.put("methodConfig", List.of(methodConfig, Map.of("name", List.of(
+                Map.of("service", QueryServiceGrpc.SERVICE_NAME, "method", "OnlineQueryBulk"),
+                Map.of("service", QueryServiceGrpc.SERVICE_NAME, "method", "OnlineQueryMulti")))));
 
         engineChannel = Grpc.newChannelBuilder(engineHost, channelCreds)
                 .maxInboundMessageSize(1024 * 1024 * 500)
@@ -225,12 +232,15 @@ public class GRPCClient implements ChalkClient, AutoCloseable {
         OnlineQueryBulkRequest request = buildBulkRequest(params, bodyBytes, this.branchId);
 
         AtomicReference<Metadata> trailersRef = new AtomicReference<>();
-        OnlineQueryBulkResponse response = queryStub(
+        var stub = queryStub(
                 params.getTimeout(),
                 params.getEnvironmentId(),
                 params.getQueryName(),
                 trailersRef
-        ).onlineQueryBulk(request);
+        );
+        OnlineQueryBulkResponse response = QueryRetry.grpc(
+                directEngine && isBlank(params.getBranch()) && isBlank(branchId),
+                stub.getCallOptions().getDeadline(), () -> stub.onlineQueryBulk(request));
 
         return decodeBulkResponse(
                 response,
@@ -256,17 +266,14 @@ public class GRPCClient implements ChalkClient, AutoCloseable {
         Duration deadline = resolveDeadline(paramsList, this.timeout).orElse(null);
         String environmentId = resolveEnvironment(paramsList, this.resolvedEnvironmentId);
         String queryName = resolveQueryName(paramsList);
-        // Validated for agreement but deliberately unused: the gRPC client does not send the
-        // "x-chalk-branch-id" header that the API server routes branches on, so branch
-        // selection is inert on this path for single and multi queries alike. See the
-        // branch/preview-deployment follow-up.
-        resolveBranch(paramsList, this.branchId);
+        String branch = resolveBranch(paramsList, this.branchId);
 
         OnlineQueryMultiRequest request = buildMultiRequest(paramsList, this.allocator, this.branchId);
 
         AtomicReference<Metadata> trailersRef = new AtomicReference<>();
-        OnlineQueryMultiResponse response = queryStub(deadline, environmentId, queryName, trailersRef)
-                .onlineQueryMulti(request);
+        var stub = queryStub(deadline, environmentId, queryName, trailersRef);
+        OnlineQueryMultiResponse response = QueryRetry.grpc(directEngine && isBlank(branch),
+                stub.getCallOptions().getDeadline(), () -> stub.onlineQueryMulti(request));
 
         return decodeMultiResponse(
                 response,
