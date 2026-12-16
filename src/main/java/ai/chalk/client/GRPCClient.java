@@ -4,6 +4,7 @@ import ai.chalk.exceptions.ChalkException;
 import ai.chalk.exceptions.ClientException;
 import ai.chalk.exceptions.ServerError;
 import ai.chalk.internal.Utils;
+import ai.chalk.internal.request.QueryRetry;
 import ai.chalk.internal.arrow.FeatherProcessor;
 import ai.chalk.internal.config.Loader;
 import ai.chalk.internal.config.models.ProjectToken;
@@ -34,6 +35,7 @@ import org.apache.arrow.vector.table.Table;
 
 import javax.annotation.Nullable;
 import java.io.IOException;
+import java.net.URI;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.*;
@@ -49,6 +51,7 @@ public class GRPCClient implements ChalkClient, AutoCloseable {
 
     private final String resolvedEnvironmentId;
     private final String branchId;
+    private final boolean directEngine;
     private final Optional<Duration> timeout;
 
     private final StubsProvider stubsProvider;
@@ -132,6 +135,7 @@ public class GRPCClient implements ChalkClient, AutoCloseable {
         }
         engineHost = engineHost.replaceFirst("^https?://", "");
         boolean queryThroughApiServer = engineHost.equals(grpcHost);
+        directEngine = QueryRetry.direct(URI.create("https://" + engineHost), URI.create("https://" + grpcHost));
 
         /**
          * Create static retry policy (TODO: make it configurable)
@@ -225,12 +229,15 @@ public class GRPCClient implements ChalkClient, AutoCloseable {
         OnlineQueryBulkRequest request = buildBulkRequest(params, bodyBytes, this.branchId);
 
         AtomicReference<Metadata> trailersRef = new AtomicReference<>();
-        OnlineQueryBulkResponse response = queryStub(
+        var stub = queryStub(
                 params.getTimeout(),
                 params.getEnvironmentId(),
                 params.getQueryName(),
                 trailersRef
-        ).onlineQueryBulk(request);
+        );
+        OnlineQueryBulkResponse response = QueryRetry.grpc(
+                directEngine && isBlank(params.getBranch()) && isBlank(branchId),
+                stub.getCallOptions().getDeadline(), () -> stub.onlineQueryBulk(request));
 
         return decodeBulkResponse(
                 response,
@@ -256,17 +263,14 @@ public class GRPCClient implements ChalkClient, AutoCloseable {
         Duration deadline = resolveDeadline(paramsList, this.timeout).orElse(null);
         String environmentId = resolveEnvironment(paramsList, this.resolvedEnvironmentId);
         String queryName = resolveQueryName(paramsList);
-        // Validated for agreement but deliberately unused: the gRPC client does not send the
-        // "x-chalk-branch-id" header that the API server routes branches on, so branch
-        // selection is inert on this path for single and multi queries alike. See the
-        // branch/preview-deployment follow-up.
-        resolveBranch(paramsList, this.branchId);
+        String branch = resolveBranch(paramsList, this.branchId);
 
         OnlineQueryMultiRequest request = buildMultiRequest(paramsList, this.allocator, this.branchId);
 
         AtomicReference<Metadata> trailersRef = new AtomicReference<>();
-        OnlineQueryMultiResponse response = queryStub(deadline, environmentId, queryName, trailersRef)
-                .onlineQueryMulti(request);
+        var stub = queryStub(deadline, environmentId, queryName, trailersRef);
+        OnlineQueryMultiResponse response = QueryRetry.grpc(directEngine && isBlank(branch),
+                stub.getCallOptions().getDeadline(), () -> stub.onlineQueryMulti(request));
 
         return decodeMultiResponse(
                 response,
