@@ -229,6 +229,12 @@ public class RequestHandler {
         }
 
         if (response.statusCode() != 200 && !args.isReturnErrorResponses()) {
+            if (response.statusCode() == 503 && args.getIsEngineRequest()
+                    && ("/v1/query/online".equals(args.getPath()) || "/v1/query/feather".equals(args.getPath()))
+                    && request.headers().firstValue("X-Chalk-Branch-Id").isEmpty()
+                    && QueryErrors.matches(response.body())) {
+                throw new ServerException(response.statusCode(), response.body().length, request.uri().toString(), QueryErrors.HINT);
+            }
             throw getHttpException(response, request.uri().toString());
         }
 

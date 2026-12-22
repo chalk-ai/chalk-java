@@ -7,6 +7,7 @@ import ai.chalk.internal.Utils;
 import ai.chalk.internal.arrow.FeatherProcessor;
 import ai.chalk.internal.config.Loader;
 import ai.chalk.internal.config.models.ProjectToken;
+import ai.chalk.internal.request.QueryErrors;
 import ai.chalk.models.AggregateBackfillJob;
 import ai.chalk.models.AggregateBackfillParams;
 import ai.chalk.models.AggregateBackfillResponse;
@@ -225,12 +226,14 @@ public class GRPCClient implements ChalkClient, AutoCloseable {
         OnlineQueryBulkRequest request = buildBulkRequest(params, bodyBytes, this.branchId);
 
         AtomicReference<Metadata> trailersRef = new AtomicReference<>();
-        OnlineQueryBulkResponse response = queryStub(
+        var stub = queryStub(
                 params.getTimeout(),
                 params.getEnvironmentId(),
                 params.getQueryName(),
                 trailersRef
-        ).onlineQueryBulk(request);
+        );
+        OnlineQueryBulkResponse response = QueryErrors.onlineQuery(
+                () -> stub.onlineQueryBulk(request), request.getContext().getBranchId(), () -> trailersRef.get() != null);
 
         return decodeBulkResponse(
                 response,
@@ -256,17 +259,14 @@ public class GRPCClient implements ChalkClient, AutoCloseable {
         Duration deadline = resolveDeadline(paramsList, this.timeout).orElse(null);
         String environmentId = resolveEnvironment(paramsList, this.resolvedEnvironmentId);
         String queryName = resolveQueryName(paramsList);
-        // Validated for agreement but deliberately unused: the gRPC client does not send the
-        // "x-chalk-branch-id" header that the API server routes branches on, so branch
-        // selection is inert on this path for single and multi queries alike. See the
-        // branch/preview-deployment follow-up.
-        resolveBranch(paramsList, this.branchId);
+        String branch = resolveBranch(paramsList, this.branchId);
 
         OnlineQueryMultiRequest request = buildMultiRequest(paramsList, this.allocator, this.branchId);
 
         AtomicReference<Metadata> trailersRef = new AtomicReference<>();
-        OnlineQueryMultiResponse response = queryStub(deadline, environmentId, queryName, trailersRef)
-                .onlineQueryMulti(request);
+        var stub = queryStub(deadline, environmentId, queryName, trailersRef);
+        OnlineQueryMultiResponse response = QueryErrors.onlineQuery(
+                () -> stub.onlineQueryMulti(request), branch, () -> trailersRef.get() != null);
 
         return decodeMultiResponse(
                 response,
