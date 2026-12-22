@@ -233,7 +233,7 @@ public class GRPCClient implements ChalkClient, AutoCloseable {
                 trailersRef
         );
         OnlineQueryBulkResponse response = QueryErrors.onlineQuery(
-                () -> stub.onlineQueryBulk(request), request.getContext().getBranchId());
+                () -> stub.onlineQueryBulk(request), request.getContext().getBranchId(), () -> trailersRef.get() != null);
 
         return decodeBulkResponse(
                 response,
@@ -265,7 +265,8 @@ public class GRPCClient implements ChalkClient, AutoCloseable {
 
         AtomicReference<Metadata> trailersRef = new AtomicReference<>();
         var stub = queryStub(deadline, environmentId, queryName, trailersRef);
-        OnlineQueryMultiResponse response = QueryErrors.onlineQuery(() -> stub.onlineQueryMulti(request), branch);
+        OnlineQueryMultiResponse response = QueryErrors.onlineQuery(
+                () -> stub.onlineQueryMulti(request), branch, () -> trailersRef.get() != null);
 
         return decodeMultiResponse(
                 response,

@@ -57,11 +57,18 @@ class TestQueryErrors {
     void preservesGrpcStatusAndOriginalError() {
         var original = Status.UNAVAILABLE.withDescription("upstream connect error or disconnect").asRuntimeException();
         var error = assertThrows(StatusRuntimeException.class,
-                () -> QueryErrors.onlineQuery(() -> { throw original; }, null));
+                () -> QueryErrors.onlineQuery(() -> { throw original; }, null, () -> true));
         assertEquals(Status.Code.UNAVAILABLE, error.getStatus().getCode());
         assertSame(original, error.getCause());
         assertEquals(QueryErrors.HINT, error.getStatus().getDescription());
         assertSame(original, assertThrows(StatusRuntimeException.class,
-                () -> QueryErrors.onlineQuery(() -> { throw original; }, "branch")));
+                () -> QueryErrors.onlineQuery(() -> { throw original; }, "branch", () -> true)));
+    }
+
+    @Test
+    void preservesAuthFailureBeforeQueryStarts() {
+        var authError = Status.UNAVAILABLE.withDescription("no healthy upstream").asRuntimeException();
+        assertSame(authError, assertThrows(StatusRuntimeException.class,
+                () -> QueryErrors.onlineQuery(() -> { throw authError; }, null, () -> false)));
     }
 }

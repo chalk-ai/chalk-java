@@ -5,6 +5,7 @@ import io.grpc.StatusRuntimeException;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Locale;
+import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 
 public final class QueryErrors {
@@ -18,13 +19,15 @@ public final class QueryErrors {
         return prefix.contains("upstream connect error") || prefix.contains("no healthy upstream");
     }
 
-    public static <T> T onlineQuery(Supplier<T> call, String branch) {
+    public static <T> T onlineQuery(Supplier<T> call, String branch, BooleanSupplier queryClosed) {
         try {
             return call.get();
         } catch (StatusRuntimeException e) {
             Status status = e.getStatus();
             String details = status.getDescription();
-            if ((branch == null || branch.isBlank()) && status.getCode() == Status.Code.UNAVAILABLE
+            // Token refresh can fail before the query starts, so only explain errors from a completed query RPC.
+            if ((branch == null || branch.isBlank()) && queryClosed.getAsBoolean()
+                    && status.getCode() == Status.Code.UNAVAILABLE
                     && details != null && matches(details.getBytes(StandardCharsets.UTF_8))) {
                 throw status.withDescription(HINT).withCause(e).asRuntimeException(e.getTrailers());
             }
