@@ -28,7 +28,12 @@ public class ServerException extends ChalkException {
     }
 
     public ServerException(int statusCode, int contentLength, String URL) {
-        super(String.format("Server Exception with status code: %d", statusCode));
+        this(statusCode, contentLength, URL, null);
+    }
+
+    public ServerException(int statusCode, int contentLength, String URL, String detail) {
+        super(detail == null ? String.format("Server Exception with status code: %d", statusCode) : detail);
+        this.detail = detail;
         this.statusCode = statusCode;
         this.contentLength = contentLength;
         this.URL = URL;

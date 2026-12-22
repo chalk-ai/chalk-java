@@ -17,6 +17,7 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
@@ -229,6 +230,13 @@ public class RequestHandler {
         }
 
         if (response.statusCode() != 200 && !args.isReturnErrorResponses()) {
+            if (response.statusCode() == 503 && args.getIsEngineRequest()
+                    && ("/v1/query/online".equals(args.getPath()) || "/v1/query/feather".equals(args.getPath()))
+                    && request.headers().firstValue("X-Chalk-Branch-Id").isEmpty()
+                    && QueryErrors.matches(response.body())) {
+                String detail = QueryErrors.HINT + " " + new String(response.body(), StandardCharsets.UTF_8);
+                throw new ServerException(response.statusCode(), response.body().length, request.uri().toString(), detail);
+            }
             throw getHttpException(response, request.uri().toString());
         }
 
