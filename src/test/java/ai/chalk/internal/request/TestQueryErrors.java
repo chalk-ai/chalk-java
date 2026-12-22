@@ -22,7 +22,10 @@ class TestQueryErrors {
         var calls = new AtomicInteger();
         server.createContext("/", exchange -> {
             calls.incrementAndGet();
-            byte[] body = "NO HEALTHY UPSTREAM".getBytes();
+            String response = exchange.getRequestURI().getPath().endsWith("feather")
+                    ? "{\"message\":\"Previous wording\",\"status\":503}"
+                    : "NO HEALTHY UPSTREAM";
+            byte[] body = response.getBytes();
             exchange.sendResponseHeaders(503, body.length);
             exchange.getResponseBody().write(body);
             exchange.close();
@@ -38,7 +41,13 @@ class TestQueryErrors {
                         .path(path).method("POST").isEngineRequest(true).body("query").dontRefresh(true).build();
                 var error = assertThrows(ServerException.class, () -> handler.sendRequest(request));
                 assertEquals(503, error.getStatusCode());
-                assertEquals(path.startsWith("/v1/query/"), error.getMessage().contains(QueryErrors.HINT));
+                if (path.endsWith("feather")) {
+                    assertEquals("Previous wording", error.getMessage());
+                } else if (path.endsWith("online")) {
+                    assertEquals(QueryErrors.HINT, error.getMessage());
+                } else {
+                    assertFalse(error.getMessage().contains(QueryErrors.HINT));
+                }
             }
             assertEquals(3, calls.get());
         } finally {
@@ -53,7 +62,7 @@ class TestQueryErrors {
                 () -> QueryErrors.onlineQuery(() -> { throw original; }, null));
         assertEquals(Status.Code.UNAVAILABLE, error.getStatus().getCode());
         assertSame(original, error.getCause());
-        assertTrue(error.getMessage().contains(QueryErrors.HINT));
+        assertEquals(QueryErrors.HINT, error.getStatus().getDescription());
         assertSame(original, assertThrows(StatusRuntimeException.class,
                 () -> QueryErrors.onlineQuery(() -> { throw original; }, "branch")));
     }
