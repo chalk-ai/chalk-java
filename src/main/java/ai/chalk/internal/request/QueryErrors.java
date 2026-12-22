@@ -8,7 +8,7 @@ import java.util.Locale;
 import java.util.function.Supplier;
 
 public final class QueryErrors {
-    static final String HINT = "The Chalk engine may be starting up after inactivity. Retry your query with exponential backoff for up to 2 minutes.";
+    static final String HINT = "The query engine is temporarily unavailable. It may be scaling back up after a period of inactivity. Retry your query in a few seconds.";
 
     private QueryErrors() {}
 
