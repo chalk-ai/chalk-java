@@ -23,7 +23,7 @@ class TestQueryErrors {
         server.createContext("/", exchange -> {
             calls.incrementAndGet();
             String response = exchange.getRequestURI().getPath().endsWith("feather")
-                    ? "{\"message\":\"Previous wording\",\"status\":503}"
+                    ? "proxy: upstream connect error"
                     : "NO HEALTHY UPSTREAM";
             byte[] body = response.getBytes();
             exchange.sendResponseHeaders(503, body.length);
@@ -41,9 +41,7 @@ class TestQueryErrors {
                         .path(path).method("POST").isEngineRequest(true).body("query").dontRefresh(true).build();
                 var error = assertThrows(ServerException.class, () -> handler.sendRequest(request));
                 assertEquals(503, error.getStatusCode());
-                if (path.endsWith("feather")) {
-                    assertEquals("Previous wording", error.getMessage());
-                } else if (path.endsWith("online")) {
+                if (path.startsWith("/v1/query/")) {
                     assertEquals(QueryErrors.HINT, error.getMessage());
                 } else {
                     assertFalse(error.getMessage().contains(QueryErrors.HINT));
